@@ -163,6 +163,15 @@ export function allocateByWeightsCents(totalCents, participants = [], splitShare
 }
 
 /**
+ * Format a numeric portion/weight without floating-point noise or trailing zeros.
+ */
+export function formatPortion(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return '0';
+  return Number(num.toFixed(4)).toString();
+}
+
+/**
  * Calculate the exact cent breakdown for a single expense.
  */
 export function calculateExpenseBreakdown(expense) {
@@ -178,17 +187,28 @@ export function calculateExpenseBreakdown(expense) {
   });
 
   const totalCents = paidTotalCents > 0 ? paidTotalCents : toCents(expense.total);
-  const shareByCents = allocateByWeightsCents(
-    totalCents,
-    expense.splitAmong || [],
-    expense.splitShares || {}
-  );
+  const splitAmong = expense.splitAmong || [];
+  const splitShares = expense.splitShares || {};
+  const shareByCents = allocateByWeightsCents(totalCents, splitAmong, splitShares);
+
+  const weights = {};
+  let totalPortions = 0;
+  let isWeighted = false;
+  Object.keys(shareByCents).forEach((user) => {
+    const w = getEffectiveShare(splitShares, user);
+    weights[user] = w;
+    totalPortions += w;
+    if (w !== 1) isWeighted = true;
+  });
 
   return {
     totalCents,
     total: fromCents(totalCents),
     paidByCents,
     shareByCents,
+    weights,
+    totalPortions: Number(totalPortions.toFixed(4)),
+    isWeighted,
   };
 }
 
@@ -236,24 +256,56 @@ export function getGroupMembers(group, allUsers = [], groupExpenses = []) {
 export function calculateReport(members = [], groupExpenses = [], payIds = {}) {
   const effectiveMembers = getGroupMembers({ members }, [], groupExpenses);
   const statsCents = {};
+  const portionsByUser = {};
   effectiveMembers.forEach((u) => {
     statsCents[u] = { paid: 0, share: 0, net: 0 };
+    portionsByUser[u] = 0;
   });
 
   let totalSpendingCents = 0;
+  let hasWeightedExpenses = false;
+  const expenseBreakdowns = [];
 
   groupExpenses.forEach((expense) => {
-    const { totalCents, paidByCents, shareByCents } = calculateExpenseBreakdown(expense);
+    const {
+      totalCents,
+      paidByCents,
+      shareByCents,
+      weights,
+      totalPortions,
+      isWeighted,
+    } = calculateExpenseBreakdown(expense);
     totalSpendingCents += totalCents;
+    if (isWeighted) hasWeightedExpenses = true;
+
+    const participants = Object.keys(shareByCents).map((u) => ({
+      user: u,
+      weight: weights[u],
+      shareCents: shareByCents[u],
+      share: fromCents(shareByCents[u]),
+    }));
+
+    expenseBreakdowns.push({
+      id: expense.id,
+      title: expense.title || '',
+      totalCents,
+      total: fromCents(totalCents),
+      totalPortions,
+      isWeighted,
+      participants,
+    });
 
     Object.entries(shareByCents).forEach(([u, shareCents]) => {
       if (!statsCents[u]) statsCents[u] = { paid: 0, share: 0, net: 0 };
+      if (portionsByUser[u] === undefined) portionsByUser[u] = 0;
       statsCents[u].share += shareCents;
       statsCents[u].net -= shareCents;
+      portionsByUser[u] += weights[u];
     });
 
     Object.entries(paidByCents).forEach(([u, paidCents]) => {
       if (!statsCents[u]) statsCents[u] = { paid: 0, share: 0, net: 0 };
+      if (portionsByUser[u] === undefined) portionsByUser[u] = 0;
       statsCents[u].paid += paidCents;
       statsCents[u].net += paidCents;
     });
@@ -265,6 +317,7 @@ export function calculateReport(members = [], groupExpenses = [], payIds = {}) {
       paid: fromCents(s.paid),
       share: fromCents(s.share),
       net: fromCents(s.net),
+      portions: Number((portionsByUser[u] || 0).toFixed(4)),
     };
   });
 
@@ -305,6 +358,8 @@ export function calculateReport(members = [], groupExpenses = [], payIds = {}) {
     tx,
     totalSpendingCents,
     totalSpending: fromCents(totalSpendingCents),
+    hasWeightedExpenses,
+    expenseBreakdowns,
   };
 }
 

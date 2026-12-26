@@ -4,6 +4,7 @@ import {
   toCents,
   fromCents,
   formatMoney,
+  formatPortion,
   getEffectiveShare,
   sumPaymentBreakdown,
   allocateByWeightsCents,
@@ -294,6 +295,26 @@ describe('b) Weighted Calculation Accuracy (加權計算準確性)', () => {
     assert.equal(report.statsCents.Bob.share, 6667 + 700);
     assert.equal(report.statsCents.Carol.share, 6667 + 1183 + 700);
     assert.equal(report.statsCents.Dave.share, 13333 + 2367);
+
+    // Verify weighted portions aggregation & per-expense breakdown metadata
+    assert.equal(report.hasWeightedExpenses, true);
+    assert.equal(report.stats.Alice.portions, 3); // 2 + 0 + 1
+    assert.equal(report.stats.Bob.portions, 2);   // 1 + 0 + 1
+    assert.equal(report.stats.Carol.portions, 3); // 1 + 1 + 1
+    assert.equal(report.stats.Dave.portions, 4);  // 2 + 2 + 0
+
+    assert.equal(report.expenseBreakdowns.length, 3);
+    assert.equal(report.expenseBreakdowns[0].totalPortions, 6);
+    assert.equal(report.expenseBreakdowns[0].isWeighted, true);
+    assert.equal(report.expenseBreakdowns[1].totalPortions, 3);
+    assert.equal(report.expenseBreakdowns[1].isWeighted, true);
+    assert.equal(report.expenseBreakdowns[2].totalPortions, 3);
+    assert.equal(report.expenseBreakdowns[2].isWeighted, false);
+
+    assert.equal(formatPortion(2), '2');
+    assert.equal(formatPortion(1.5), '1.5');
+    assert.equal(formatPortion(0.1 + 0.2), '0.3');
+    assert.equal(formatPortion(0), '0');
   });
 
   it('preserves user weights when renaming a member', () => {

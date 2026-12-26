@@ -3,6 +3,7 @@ import { Plus, Trash2, Users, Receipt, Calculator, UserPlus, DollarSign, ArrowRi
 import {
   calculateReport,
   formatMoney,
+  formatPortion,
   getGroupMembers,
   isUserInExpenses,
   renameUserInShares,
@@ -91,6 +92,9 @@ const TRANSLATIONS = {
     settlementPlan: '結算方案',
     noTransfer: '無需轉帳',
     personalDetail: '個人帳務詳情',
+    expenseBreakdown: '分帳明細（加權份數）',
+    portionUnit: '份',
+    totalPortions: '共',
     paid: '已付',
     share: '應付',
     net: '淨結餘',
@@ -177,6 +181,9 @@ const TRANSLATIONS = {
     settlementPlan: 'Settlement Plan',
     noTransfer: 'Settled',
     personalDetail: 'Personal Details',
+    expenseBreakdown: 'Split Breakdown (Portions)',
+    portionUnit: 'pts',
+    totalPortions: 'Total',
     paid: 'Paid',
     share: 'Share',
     net: 'Net',
@@ -1230,12 +1237,19 @@ const SplitBillApp = () => {
                    <h3 className="font-bold text-gray-800 mb-3">{t('personalDetail')}</h3>
                    <div className="bg-white rounded-xl shadow-sm overflow-hidden border border-gray-100">
                       {report.members.map(u => {
-                        const s = report.stats[u] || { paid: 0, share: 0, net: 0 };
+                        const s = report.stats[u] || { paid: 0, share: 0, net: 0, portions: 0 };
                         const netCents = report.statsCents[u]?.net || 0;
                         return (
                           <div key={u} className="p-4 border-b last:border-0 flex justify-between items-center border-gray-100">
-                            <span className="font-medium text-gray-700">{u}</span>
-                            <div className="text-right">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="font-medium text-gray-700 truncate">{u}</span>
+                              {s.portions > 0 && (
+                                <span className={`text-[11px] px-1.5 py-0.5 rounded-full font-bold shrink-0 ${report.hasWeightedExpenses ? 'bg-blue-50 text-blue-600' : 'bg-gray-100 text-gray-500'}`}>
+                                  {formatPortion(s.portions)} {t('portionUnit')}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-right shrink-0 ml-2">
                               <div className="text-xs text-gray-400 mb-1">{t('paid')} ${formatMoney(s.paid)} / {t('share')} ${formatMoney(s.share)}</div>
                               <div className={`font-bold ${netCents > 0 ? 'text-green-600' : netCents < 0 ? 'text-red-500' : 'text-gray-300'}`}>{netCents > 0 ? '+' : ''}{formatMoney(s.net)}</div>
                             </div>
@@ -1244,6 +1258,49 @@ const SplitBillApp = () => {
                       })}
                    </div>
                  </div>
+                 {report.expenseBreakdowns.length > 0 && (
+                   <div>
+                     <h3 className="font-bold text-gray-800 mb-3">{t('expenseBreakdown')}</h3>
+                     <div className="space-y-3">
+                       {report.expenseBreakdowns.map(item => (
+                         <div key={item.id} className="bg-white p-4 rounded-xl shadow-sm border border-gray-100">
+                           <div className="flex justify-between items-start gap-2 mb-2.5">
+                             <div className="min-w-0">
+                               <div className="flex items-center gap-1.5">
+                                 <span className="font-bold text-gray-800 truncate">{item.title}</span>
+                                 {item.isWeighted && (
+                                   <span className="text-[10px] bg-blue-100 text-blue-600 px-1.5 rounded-full font-bold shrink-0">{t('weighted')}</span>
+                                 )}
+                               </div>
+                               <div className="text-[11px] text-gray-400 mt-0.5">
+                                 {t('totalPortions')} {formatPortion(item.totalPortions)} {t('portionUnit')}
+                               </div>
+                             </div>
+                             <span className="font-bold text-blue-600 shrink-0">${formatMoney(item.total)}</span>
+                           </div>
+                           <div className="flex flex-wrap gap-1.5">
+                             {item.participants.map(p => (
+                               <div
+                                 key={p.user}
+                                 className={`px-2.5 py-1 rounded-lg text-xs flex items-center gap-1.5 border ${
+                                   p.weight !== 1
+                                     ? 'bg-blue-50 border-blue-200 text-blue-700'
+                                     : 'bg-gray-50 border-gray-100 text-gray-600'
+                                 }`}
+                               >
+                                 <span className="font-medium">{p.user}</span>
+                                 <span className={`font-bold ${p.weight !== 1 ? 'text-blue-600' : 'text-gray-400'}`}>
+                                   x{formatPortion(p.weight)}
+                                 </span>
+                                 <span className="font-mono text-gray-500">${formatMoney(p.share)}</span>
+                               </div>
+                             ))}
+                           </div>
+                         </div>
+                       ))}
+                     </div>
+                   </div>
+                 )}
                </div>
             )}
           </>
