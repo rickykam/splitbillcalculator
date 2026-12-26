@@ -1,5 +1,35 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { Plus, Trash2, Users, Receipt, Calculator, UserPlus, DollarSign, ArrowRight, X, Edit2, Check, ChevronRight, ArrowLeft, Calendar, ShoppingBag, Camera, Image as ImageIcon, Maximize2, RefreshCw, CreditCard, Copy, Loader2, Power, AlertCircle, Globe, Minus } from 'lucide-react';
+import { Plus, Trash2, Users, Receipt, Calculator, UserPlus, DollarSign, ArrowRight, X, Edit2, Check, ChevronRight, ArrowLeft, Calendar, ShoppingBag, Camera, Image as ImageIcon, Maximize2, RefreshCw, CreditCard, Copy, Loader2, Power, AlertCircle, Globe, Minus, Lock } from 'lucide-react';
+import {
+  calculateReport,
+  formatMoney,
+  getGroupMembers,
+  isUserInExpenses,
+  renameUserInShares,
+  sumPaymentBreakdown,
+  allocateByWeightsCents,
+  fromCents,
+} from './utils/billCalculator.js';
+
+// Format YYYY-MM-DD or ISO date string safely without timezone shift
+const formatDisplayDate = (dateStr) => {
+  if (!dateStr) return '';
+  const match = String(dateStr).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) {
+    const [, y, m, d] = match;
+    return new Date(Number(y), Number(m) - 1, Number(d)).toLocaleDateString();
+  }
+  const dt = new Date(dateStr);
+  return Number.isNaN(dt.getTime()) ? '' : dt.toLocaleDateString();
+};
+
+const toDateInputValue = (dateStr) => {
+  if (!dateStr) return new Date().toISOString().split('T')[0];
+  const match = String(dateStr).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) return `${match[1]}-${match[2]}-${match[3]}`;
+  const dt = new Date(dateStr);
+  return Number.isNaN(dt.getTime()) ? new Date().toISOString().split('T')[0] : dt.toISOString().split('T')[0];
+};
 
 // ==========================================
 // 0. 翻譯字典 (Translations)
@@ -18,9 +48,14 @@ const TRANSLATIONS = {
     editActivity: '編輯活動',
     activityName: '活動名稱',
     activityDate: '日期',
+    participantsLabel: '這次活動有哪些人參加？',
+    participantsCount: '已選',
+    addNewParticipantPlaceholder: '新人名字，按 + 即時加入',
+    noMembersYet: '尚未有成員，請在下方新增',
     exampleActivity: '例如：東京五天四夜',
     noActivity: '還沒有任何活動',
     createFirst: '建立第一個活動',
+    peopleUnit: '人',
     // Members
     addMember: '新增成員',
     enterName: '輸入名字',
@@ -29,6 +64,7 @@ const TRANSLATIONS = {
     set: '已設定',
     cannotDeleteUser: '無法刪除',
     userInUse: '該使用者有相關帳目，無法刪除。',
+    userInUseInGroup: '該成員在此活動已有相關帳目，無法移除。',
     nameLabel: '名稱',
     payIdLabel: 'PayID',
     // Expenses
@@ -38,8 +74,10 @@ const TRANSLATIONS = {
     itemName: '項目名稱',
     exampleItem: '例如：牛肉麵',
     whoPaid: '誰先付錢？',
+    totalAmount: '總額',
     newMember: '新成員',
     splitAmong: '分給誰？(點擊調整份數)',
+    weighted: '加權',
     selectAll: '全選',
     cancelAll: '全部取消',
     camera: '拍照',
@@ -78,6 +116,7 @@ const TRANSLATIONS = {
     errTotalZero: '帳目總數不能為 0',
     errNoSplitter: '請至少選擇一位分攤者',
     errGroupInput: '請輸入活動名稱與日期',
+    errNoMembers: '請至少選擇一位參加成員',
     errNameExist: '該名字已存在',
     close: '關閉',
     retry: '重試',
@@ -95,9 +134,14 @@ const TRANSLATIONS = {
     editActivity: 'Edit Activity',
     activityName: 'Activity Name',
     activityDate: 'Date',
+    participantsLabel: 'Who is joining this activity?',
+    participantsCount: 'Selected',
+    addNewParticipantPlaceholder: 'New person name, tap + to add',
+    noMembersYet: 'No members yet, add one below',
     exampleActivity: 'e.g. Tokyo Trip',
     noActivity: 'No activities yet',
     createFirst: 'Create your first activity',
+    peopleUnit: 'ppl',
     // Members
     addMember: 'Add Member',
     enterName: 'Enter name',
@@ -106,6 +150,7 @@ const TRANSLATIONS = {
     set: 'Set',
     cannotDeleteUser: 'Cannot Delete',
     userInUse: 'User has related expenses.',
+    userInUseInGroup: 'This member has expenses in this activity and cannot be removed.',
     nameLabel: 'Name',
     payIdLabel: 'PayID',
     // Expenses
@@ -115,8 +160,10 @@ const TRANSLATIONS = {
     itemName: 'Item Name',
     exampleItem: 'e.g. Dinner',
     whoPaid: 'Who Paid?',
+    totalAmount: 'Total',
     newMember: 'New',
     splitAmong: 'Split Among (Tap to set portions)',
+    weighted: 'Weighted',
     selectAll: 'All',
     cancelAll: 'None',
     camera: 'Camera',
@@ -155,6 +202,7 @@ const TRANSLATIONS = {
     errTotalZero: 'Total amount cannot be 0',
     errNoSplitter: 'Select at least one person',
     errGroupInput: 'Please enter name and date',
+    errNoMembers: 'Please select at least one participant',
     errNameExist: 'Name already exists',
     close: 'Close',
     retry: 'Retry',
@@ -383,28 +431,42 @@ const ExpenseFormModal = ({
 
   const [alertMsg, setAlertMsg] = useState(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const prevIsOpenRef = useRef(false);
+  const prevEditingIdRef = useRef(null);
 
   useEffect(() => {
-    if (isOpen) {
+    const editingId = initialData ? initialData.id : null;
+    const justOpened = isOpen && !prevIsOpenRef.current;
+    const switchedExpense = isOpen && prevEditingIdRef.current !== editingId;
+
+    if (justOpened || switchedExpense) {
       if (initialData) {
         setTitle(initialData.title);
         const pb = {};
-        users.forEach(u => pb[u] = initialData.paidBy[u] || '');
+        users.forEach(u => {
+          pb[u] = initialData.paidBy[u] !== undefined && initialData.paidBy[u] !== 0 ? initialData.paidBy[u] : '';
+        });
         setPaymentBreakdown(pb);
-        setSplitAmong(initialData.splitAmong);
+        setSplitAmong([...initialData.splitAmong]);
         // Load shares, default to 1 if not present (backward compatibility)
-        const shares = initialData.splitShares || {};
+        const shares = { ...(initialData.splitShares || {}) };
         // Ensure all split users have a share value in state
         initialData.splitAmong.forEach(u => {
-            if (!shares[u]) shares[u] = 1;
+          if (!shares[u]) shares[u] = 1;
         });
         setSplitShares(shares);
         setImage(initialData.image || null);
       } else {
         resetForm();
       }
+      setShowInlineAddUser(false);
+      setInlineUserName('');
     }
-  }, [isOpen, initialData, users]);
+    prevIsOpenRef.current = isOpen;
+    prevEditingIdRef.current = isOpen ? editingId : null;
+    // Intentionally exclude `users` so adding a new member inline does not wipe form inputs
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialData]);
 
   const resetForm = () => {
     setTitle('');
@@ -412,26 +474,24 @@ const ExpenseFormModal = ({
     setSplitAmong([...users]); 
     // Default shares to 1 for everyone
     const defaultShares = {};
-    users.forEach(u => defaultShares[u] = 1);
+    users.forEach(u => { defaultShares[u] = 1; });
     setSplitShares(defaultShares);
     setImage(null);
   };
+
+  const livePayment = useMemo(() => sumPaymentBreakdown(paymentBreakdown), [paymentBreakdown]);
+  const liveShareCents = useMemo(
+    () => allocateByWeightsCents(livePayment.totalCents, splitAmong, splitShares),
+    [livePayment.totalCents, splitAmong, splitShares]
+  );
 
   const handleSave = (shouldClose) => {
     if (!title || title.trim() === '') {
       setAlertMsg(t('errItemName'));
       return;
     }
-    let total = 0;
-    const finalPaidBy = {};
-    Object.entries(paymentBreakdown).forEach(([user, amount]) => {
-      const val = parseFloat(amount);
-      if (val > 0) {
-        finalPaidBy[user] = val;
-        total += val;
-      }
-    });
-    if (total <= 0) {
+    const { finalPaidBy, total, totalCents } = sumPaymentBreakdown(paymentBreakdown);
+    if (totalCents <= 0) {
       setAlertMsg(t('errTotalZero'));
       return;
     }
@@ -443,15 +503,15 @@ const ExpenseFormModal = ({
     // Clean up shares data: only keep shares for selected users
     const finalShares = {};
     splitAmong.forEach(u => {
-        finalShares[u] = splitShares[u] || 1;
+      finalShares[u] = splitShares[u] || 1;
     });
 
     const expenseData = {
       id: initialData ? initialData.id : Date.now(),
-      title,
+      title: title.trim(),
       total,
       paidBy: finalPaidBy,
-      splitAmong,
+      splitAmong: [...splitAmong],
       splitShares: finalShares, // Save shares
       image
     };
@@ -488,14 +548,19 @@ const ExpenseFormModal = ({
 
   const handleInlineAddUserSubmit = () => {
     const name = inlineUserName.trim();
-    if (name) {
-      if (onAddUser(name)) {
-        setSplitAmong(prev => [...prev, name]);
-        setSplitShares(prev => ({...prev, [name]: 1}));
-        setPaymentBreakdown(prev => ({ ...prev, [name]: '' }));
-        setInlineUserName('');
-        setShowInlineAddUser(false);
-      }
+    if (!name) return;
+    const added = onAddUser(name);
+    if (added) {
+      setSplitAmong(prev => (prev.includes(name) ? prev : [...prev, name]));
+      setSplitShares(prev => ({ ...prev, [name]: prev[name] || 1 }));
+      setPaymentBreakdown(prev => ({ ...prev, [name]: prev[name] ?? '' }));
+      setInlineUserName('');
+      setShowInlineAddUser(false);
+    } else if (users.includes(name)) {
+      // Already in this activity; just select them for splitting
+      setSplitAmong(prev => (prev.includes(name) ? prev : [...prev, name]));
+      setInlineUserName('');
+      setShowInlineAddUser(false);
     }
   };
 
@@ -547,14 +612,28 @@ const ExpenseFormModal = ({
           {/* Payer */}
           <div className="bg-white p-4 rounded-xl shadow-sm mb-4 border border-gray-100">
             <div className="flex justify-between items-center mb-3">
-              <label className="text-xs font-bold text-gray-400 uppercase tracking-wider block">{t('whoPaid')}</label>
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-bold text-gray-400 uppercase tracking-wider block">{t('whoPaid')}</label>
+                {livePayment.totalCents > 0 && (
+                  <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">
+                    {t('totalAmount')} ${livePayment.total.toFixed(2)}
+                  </span>
+                )}
+              </div>
               {!showInlineAddUser ? (
-                <button onClick={() => setShowInlineAddUser(true)} className="text-xs text-blue-600 font-bold flex items-center gap-1 bg-blue-50 px-2 py-1 rounded hover:bg-blue-100"><Plus className="w-3 h-3" /> {t('newMember')}</button>
+                <button type="button" onClick={() => setShowInlineAddUser(true)} className="text-xs text-blue-600 font-bold flex items-center gap-1 bg-blue-50 px-2 py-1 rounded hover:bg-blue-100"><Plus className="w-3 h-3" /> {t('newMember')}</button>
               ) : (
                 <div className="flex items-center gap-2 animate-in fade-in duration-200">
-                  <input className="w-24 text-sm border border-blue-300 rounded px-2 py-1 outline-none" placeholder={t('enterName')} value={inlineUserName} onChange={(e) => setInlineUserName(e.target.value)} autoFocus />
-                  <button onClick={handleInlineAddUserSubmit} className="text-green-600 bg-green-50 p-1 rounded hover:bg-green-100"><Check className="w-4 h-4"/></button>
-                  <button onClick={() => setShowInlineAddUser(false)} className="text-red-500 bg-red-50 p-1 rounded hover:bg-red-100"><X className="w-4 h-4"/></button>
+                  <input
+                    className="w-24 text-sm border border-blue-300 rounded px-2 py-1 outline-none"
+                    placeholder={t('enterName')}
+                    value={inlineUserName}
+                    onChange={(e) => setInlineUserName(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleInlineAddUserSubmit(); } }}
+                    autoFocus
+                  />
+                  <button type="button" onClick={handleInlineAddUserSubmit} className="text-green-600 bg-green-50 p-1 rounded hover:bg-green-100"><Check className="w-4 h-4"/></button>
+                  <button type="button" onClick={() => setShowInlineAddUser(false)} className="text-red-500 bg-red-50 p-1 rounded hover:bg-red-100"><X className="w-4 h-4"/></button>
                 </div>
               )}
             </div>
@@ -566,8 +645,11 @@ const ExpenseFormModal = ({
                     <span className="absolute left-3 top-2 text-gray-400 text-sm">$</span>
                     <input 
                       type="number" 
-                      placeholder="0" 
-                      value={paymentBreakdown[user] || ''} 
+                      inputMode="decimal"
+                      step="0.01"
+                      min="0"
+                      placeholder="0.00" 
+                      value={paymentBreakdown[user] ?? ''} 
                       onChange={(e) => setPaymentBreakdown({...paymentBreakdown, [user]: e.target.value})} 
                       className="w-full bg-gray-50 rounded-lg py-2 pl-7 pr-3 text-right text-sm focus:outline-none focus:ring-2 focus:ring-blue-100" 
                     />
@@ -577,11 +659,11 @@ const ExpenseFormModal = ({
             </div>
           </div>
 
-          {/* Split (Updated with Shares) */}
+          {/* Split (Updated with Shares & live preview) */}
           <div className="bg-white p-4 rounded-xl shadow-sm mb-20 border border-gray-100">
             <div className="flex justify-between items-center mb-3">
               <label className="text-xs font-bold text-gray-400 uppercase tracking-wider block">{t('splitAmong')}</label>
-              <button onClick={() => {
+              <button type="button" onClick={() => {
                   if (splitAmong.length === users.length) setSplitAmong([]);
                   else {
                       setSplitAmong([...users]);
@@ -596,17 +678,23 @@ const ExpenseFormModal = ({
               {users.map(user => {
                 const isSelected = splitAmong.includes(user);
                 const shareCount = splitShares[user] || 1;
+                const previewAmt = livePayment.totalCents > 0 && isSelected ? fromCents(liveShareCents[user] || 0).toFixed(2) : null;
                 return isSelected ? (
                    // Selected State with Counter
                    <div key={user} className="flex items-center bg-blue-50 border border-blue-200 rounded-lg overflow-hidden transition-all shadow-sm">
                       <button 
+                        type="button"
                         onClick={() => setSplitAmong(splitAmong.filter(u => u !== user))}
-                        className="px-3 py-2 text-sm font-bold text-blue-700 hover:bg-blue-100 border-r border-blue-100"
+                        className="px-3 py-1.5 text-left hover:bg-blue-100 border-r border-blue-100"
                       >
-                        {user}
+                        <div className="text-sm font-bold text-blue-700 leading-tight">{user}</div>
+                        {previewAmt !== null && (
+                          <div className="text-[10px] text-blue-500 font-mono leading-tight">${previewAmt}</div>
+                        )}
                       </button>
-                      <div className="flex items-center">
+                      <div className="flex items-center self-stretch">
                         <button 
+                          type="button"
                           onClick={() => adjustShare(user, -1)}
                           className={`w-7 h-full flex items-center justify-center text-blue-600 hover:bg-blue-100 ${shareCount <= 1 ? 'opacity-30 cursor-not-allowed' : ''}`}
                           disabled={shareCount <= 1}
@@ -615,6 +703,7 @@ const ExpenseFormModal = ({
                         </button>
                         <span className="w-6 text-center text-xs font-bold text-blue-800">{shareCount}</span>
                         <button 
+                          type="button"
                           onClick={() => adjustShare(user, 1)}
                           className="w-7 h-full flex items-center justify-center text-blue-600 hover:bg-blue-100"
                         >
@@ -625,6 +714,7 @@ const ExpenseFormModal = ({
                 ) : (
                    // Unselected State
                    <button 
+                     type="button"
                      key={user} 
                      onClick={() => {
                         setSplitAmong([...splitAmong, user]);
@@ -700,6 +790,8 @@ const SplitBillApp = () => {
   const [editingExpenseId, setEditingExpenseId] = useState(null); 
   const [groupTitleInput, setGroupTitleInput] = useState('');
   const [groupDateInput, setGroupDateInput] = useState('');
+  const [groupMembersInput, setGroupMembersInput] = useState([]);
+  const [groupNewMemberName, setGroupNewMemberName] = useState('');
   
   const [newUserName, setNewUserName] = useState('');
   const [newUserPayId, setNewUserPayId] = useState(''); 
@@ -716,6 +808,16 @@ const SplitBillApp = () => {
     if (!selectedGroupId) return [];
     return expenses.filter(e => e.groupId === selectedGroupId);
   }, [expenses, selectedGroupId]);
+
+  const currentGroupMembers = useMemo(() => {
+    if (!currentGroup) return [];
+    return getGroupMembers(currentGroup, users, currentGroupExpenses);
+  }, [currentGroup, users, currentGroupExpenses]);
+
+  const editingGroupExpenses = useMemo(() => {
+    if (!editingGroupId) return [];
+    return expenses.filter(e => e.groupId === editingGroupId);
+  }, [expenses, editingGroupId]);
 
   // Actions
   const handleSaveExpense = (data, shouldClose) => {
@@ -737,63 +839,191 @@ const SplitBillApp = () => {
 
   const handleAddUser = (name) => { 
     const n = name.trim(); 
-    if(n && !users.includes(n)) { setUsers([...users, n]); return true; } 
+    if (n && !users.includes(n)) {
+      setUsers(prev => [...prev, n]);
+      return true;
+    } 
     return false; 
+  };
+
+  const handleAddUserToCurrentGroup = (name) => {
+    const n = name.trim();
+    if (!n) return false;
+    if (!users.includes(n)) {
+      setUsers(prev => [...prev, n]);
+    }
+    if (selectedGroupId && !currentGroupMembers.includes(n)) {
+      setGroups(prev => prev.map(g => {
+        if (g.id !== selectedGroupId) return g;
+        const existing = Array.isArray(g.members) ? g.members : [...users];
+        return existing.includes(n) ? g : { ...g, members: [...existing, n] };
+      }));
+      return true;
+    }
+    return false;
   };
 
   const handleGlobalAddUser = () => { 
     const name = newUserName.trim();
-    if(handleAddUser(name)) {
-       if(newUserPayId.trim()) {
-          setPayIds(prev => ({...prev, [name]: newUserPayId.trim()}));
-       }
-       setNewUserName('');
-       setNewUserPayId('');
+    if (handleAddUser(name)) {
+      if (newUserPayId.trim()) {
+        setPayIds(prev => ({ ...prev, [name]: newUserPayId.trim() }));
+      }
+      setNewUserName('');
+      setNewUserPayId('');
     }
   };
   
   const startEditUser = (u) => { 
     setEditingUser(u); 
     setEditUserNameInput(u); 
-    setEditUserPayIdInput(payIds[u]||''); 
+    setEditUserPayIdInput(payIds[u] || ''); 
   };
 
   const saveEditUser = () => {
-     const oldN = editingUser; const newN = editUserNameInput.trim();
-     if (!newN || newN === oldN) { if(newN) setPayIds({...payIds, [newN]: editUserPayIdInput}); setEditingUser(null); return; }
-     if(users.includes(newN)) { setUserAlertMsg(t('errNameExist')); return; }
-     setUsers(users.map(u=>u===oldN?newN:u));
-     const newP = {...payIds}; delete newP[oldN]; newP[newN] = editUserPayIdInput; setPayIds(newP);
-     setExpenses(prev => prev.map(e => {
-       const pb = {...e.paidBy}; if(pb[oldN]){pb[newN]=pb[oldN]; delete pb[oldN];}
-       const sa = e.splitAmong.map(s=>s===oldN?newN:s);
-       // Handle shares rename if implemented or just rebuild
-       return {...e, paidBy:pb, splitAmong:sa};
-     }));
-     setEditingUser(null);
+    const oldN = editingUser;
+    const newN = editUserNameInput.trim();
+    if (!newN || newN === oldN) {
+      if (newN) setPayIds(prev => ({ ...prev, [newN]: editUserPayIdInput }));
+      setEditingUser(null);
+      return;
+    }
+    if (users.includes(newN)) {
+      setUserAlertMsg(t('errNameExist'));
+      return;
+    }
+    setUsers(prev => prev.map(u => (u === oldN ? newN : u)));
+    setPayIds(prev => {
+      const newP = { ...prev };
+      delete newP[oldN];
+      if (editUserPayIdInput) newP[newN] = editUserPayIdInput;
+      return newP;
+    });
+    setGroups(prev => prev.map(g => {
+      if (!Array.isArray(g.members)) return g;
+      return { ...g, members: g.members.map(m => (m === oldN ? newN : m)) };
+    }));
+    setExpenses(prev => prev.map(e => {
+      const pb = { ...(e.paidBy || {}) };
+      if (Object.prototype.hasOwnProperty.call(pb, oldN)) {
+        pb[newN] = pb[oldN];
+        delete pb[oldN];
+      }
+      const sa = (e.splitAmong || []).map(s => (s === oldN ? newN : s));
+      const ss = renameUserInShares(e.splitShares, oldN, newN);
+      return { ...e, paidBy: pb, splitAmong: sa, splitShares: ss };
+    }));
+    setEditingUser(null);
   };
   
   const removeUser = (u) => {
-    if(expenses.some(e=>e.paidBy[u]>0||e.splitAmong.includes(u))) { setUserAlertMsg(t('userInUse')); return; }
-    setUsers(users.filter(x=>x!==u));
-    const newP = {...payIds}; delete newP[u]; setPayIds(newP);
+    if (isUserInExpenses(u, expenses)) {
+      setUserAlertMsg(t('userInUse'));
+      return;
+    }
+    setUsers(prev => prev.filter(x => x !== u));
+    setGroups(prev => prev.map(g => {
+      if (!Array.isArray(g.members)) return g;
+      return { ...g, members: g.members.filter(m => m !== u) };
+    }));
+    setPayIds(prev => {
+      const newP = { ...prev };
+      delete newP[u];
+      return newP;
+    });
   };
 
-  const openAddGroup = () => { setEditingGroupId(null); setGroupTitleInput(''); setGroupDateInput(new Date().toISOString().split('T')[0]); setIsGroupModalOpen(true); };
-  const openEditGroup = (g) => { setEditingGroupId(g.id); setGroupTitleInput(g.title); setGroupDateInput(new Date(g.date).toISOString().split('T')[0]); setIsGroupModalOpen(true); };
+  const openAddGroup = () => {
+    setEditingGroupId(null);
+    setGroupTitleInput('');
+    setGroupDateInput(toDateInputValue());
+    setGroupMembersInput([]);
+    setGroupNewMemberName('');
+    setIsGroupModalOpen(true);
+  };
+
+  const openEditGroup = (g) => {
+    const gExpenses = expenses.filter(e => e.groupId === g.id);
+    setEditingGroupId(g.id);
+    setGroupTitleInput(g.title);
+    setGroupDateInput(toDateInputValue(g.date));
+    setGroupMembersInput(getGroupMembers(g, users, gExpenses));
+    setGroupNewMemberName('');
+    setIsGroupModalOpen(true);
+  };
+
+  const handleToggleGroupMember = (user) => {
+    const isSelected = groupMembersInput.includes(user);
+    if (isSelected) {
+      if (editingGroupId && isUserInExpenses(user, editingGroupExpenses)) {
+        setUserAlertMsg(t('userInUseInGroup'));
+        return;
+      }
+      setGroupMembersInput(prev => prev.filter(u => u !== user));
+    } else {
+      setGroupMembersInput(prev => [...prev, user]);
+    }
+  };
+
+  const handleAddMemberInGroupModal = () => {
+    const name = groupNewMemberName.trim();
+    if (!name) return;
+    if (!users.includes(name)) {
+      setUsers(prev => [...prev, name]);
+    }
+    setGroupMembersInput(prev => (prev.includes(name) ? prev : [...prev, name]));
+    setGroupNewMemberName('');
+  };
+
+  const handleToggleAllGroupMembers = () => {
+    if (groupMembersInput.length === users.length && users.length > 0) {
+      if (editingGroupId) {
+        const locked = users.filter(u => isUserInExpenses(u, editingGroupExpenses));
+        setGroupMembersInput(locked);
+      } else {
+        setGroupMembersInput([]);
+      }
+    } else {
+      setGroupMembersInput([...users]);
+    }
+  };
   
   const saveGroup = () => {
-    if(!groupTitleInput.trim()) { setUserAlertMsg(t('errGroupInput')); return; }
-    const d = new Date(groupDateInput).toISOString();
-    if(editingGroupId) setGroups(prev=>prev.map(g=>g.id===editingGroupId?{...g, title:groupTitleInput, date:d}:g));
-    else { const g={id:Date.now(), title:groupTitleInput, date:d}; setGroups([g,...groups]); setSelectedGroupId(g.id); setCurrentView('GROUP_DETAIL'); }
+    const title = groupTitleInput.trim();
+    if (!title || !groupDateInput) {
+      setUserAlertMsg(t('errGroupInput'));
+      return;
+    }
+    if (groupMembersInput.length === 0) {
+      setUserAlertMsg(t('errNoMembers'));
+      return;
+    }
+    if (editingGroupId) {
+      const updatedMembers = getGroupMembers({ members: groupMembersInput }, [], editingGroupExpenses);
+      setGroups(prev => prev.map(g => (
+        g.id === editingGroupId
+          ? { ...g, title, date: groupDateInput, members: updatedMembers }
+          : g
+      )));
+    } else {
+      const g = {
+        id: Date.now(),
+        title,
+        date: groupDateInput,
+        members: [...groupMembersInput],
+      };
+      setGroups(prev => [g, ...prev]);
+      setSelectedGroupId(g.id);
+      setActiveTab('expenses');
+      setCurrentView('GROUP_DETAIL');
+    }
     setIsGroupModalOpen(false);
   };
   
   const confirmGroupDelete = () => {
     if (showGroupDeleteConfirm) {
-      setGroups(groups.filter(g=>g.id!==showGroupDeleteConfirm));
-      setExpenses(expenses.filter(x=>x.groupId!==showGroupDeleteConfirm));
+      setGroups(prev => prev.filter(g => g.id !== showGroupDeleteConfirm));
+      setExpenses(prev => prev.filter(x => x.groupId !== showGroupDeleteConfirm));
       setShowGroupDeleteConfirm(null);
     }
   };
@@ -814,65 +1044,39 @@ const SplitBillApp = () => {
     document.body.removeChild(textArea);
   };
 
-  // --- REPORT LOGIC UPDATE FOR SHARES ---
+  // --- REPORT LOGIC (Exact cents + Largest Remainder weighted allocation) ---
   const report = useMemo(() => {
-    const stats = {}; users.forEach(u => stats[u] = { paid: 0, share: 0, net: 0 });
-    let totalSpending = 0;
-    currentGroupExpenses.forEach(e => {
-      totalSpending += e.total;
-      
-      // Calculate total portions
-      let totalPortions = 0;
-      e.splitAmong.forEach(u => {
-          totalPortions += (e.splitShares && e.splitShares[u]) ? e.splitShares[u] : 1;
-      });
-      
-      // Cost per portion
-      const costPerPortion = totalPortions > 0 ? e.total / totalPortions : 0;
-
-      e.splitAmong.forEach(u => { 
-        if(stats[u]) { 
-           const myShares = (e.splitShares && e.splitShares[u]) ? e.splitShares[u] : 1;
-           const myCost = costPerPortion * myShares;
-           stats[u].share += myCost; 
-           stats[u].net -= myCost; 
-        } 
-      });
-      Object.entries(e.paidBy).forEach(([u, amt]) => { if(stats[u]) { stats[u].paid += amt; stats[u].net += amt; } });
-    });
-    
-    const d=[], c=[];
-    Object.entries(stats).forEach(([u, s]) => {
-       if(s.net < -0.01) d.push({user:u, val:s.net});
-       if(s.net > 0.01) c.push({user:u, val:s.net});
-    });
-    d.sort((a,b)=>a.val-b.val); c.sort((a,b)=>b.val-a.val);
-    const tx=[]; let i=0,j=0;
-    while(i<d.length && j<c.length){
-      const amt = Math.min(Math.abs(d[i].val), c[j].val);
-      tx.push({from:d[i].user, to:c[j].user, amount:amt.toFixed(1), payId:payIds[c[j].user]});
-      d[i].val += amt; c[j].val -= amt;
-      if(Math.abs(d[i].val)<0.01)i++; if(Math.abs(c[j].val)<0.01)j++;
-    }
-    return { stats, tx, totalSpending };
-  }, [users, currentGroupExpenses, payIds]);
+    return calculateReport(currentGroupMembers, currentGroupExpenses, payIds);
+  }, [currentGroupMembers, currentGroupExpenses, payIds]);
 
   return (
     <div className="h-[100dvh] w-full max-w-md mx-auto shadow-2xl relative overflow-hidden flex flex-col bg-gray-100">
       {/* Header */}
       <div className="bg-white px-5 py-4 shadow-sm z-10 sticky top-0 flex justify-between items-center">
         {currentView === 'GROUP_DETAIL' ? (
-          <div className="flex items-center gap-3">
-            <button onClick={() => { setSelectedGroupId(null); setCurrentView('GROUPS'); }} className="p-2 -ml-2 text-gray-500 hover:bg-gray-100 rounded-full"><ArrowLeft className="w-6 h-6" /></button>
-            <div>
-              <h1 className="text-lg font-bold text-gray-800 leading-tight">{currentGroup?.title}</h1>
-              <p className="text-xs text-gray-400 font-medium flex items-center gap-1"><Calendar className="w-3 h-3" /> {new Date(currentGroup?.date).toLocaleDateString()}</p>
+          <div className="flex items-center gap-3 min-w-0">
+            <button onClick={() => { setSelectedGroupId(null); setCurrentView('GROUPS'); }} className="p-2 -ml-2 text-gray-500 hover:bg-gray-100 rounded-full shrink-0"><ArrowLeft className="w-6 h-6" /></button>
+            <div className="min-w-0">
+              <h1 className="text-lg font-bold text-gray-800 leading-tight truncate">{currentGroup?.title}</h1>
+              <div className="flex items-center gap-2 mt-0.5">
+                <p className="text-xs text-gray-400 font-medium flex items-center gap-1"><Calendar className="w-3 h-3" /> {formatDisplayDate(currentGroup?.date)}</p>
+                {currentGroup && (
+                  <button
+                    type="button"
+                    onClick={() => openEditGroup(currentGroup)}
+                    className="text-xs text-blue-600 font-medium flex items-center gap-1 bg-blue-50 px-1.5 py-0.5 rounded-full hover:bg-blue-100 transition-colors"
+                    title={t('editActivity')}
+                  >
+                    <Users className="w-3 h-3" /> {currentGroupMembers.length}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         ) : (
           <h1 className="text-xl font-extrabold text-gray-800 flex items-center gap-2"><div className="bg-blue-600 p-1.5 rounded-lg"><Calculator className="w-4 h-4 text-white" /></div> {t('appTitle')}</h1>
         )}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
            {currentView === 'GROUPS' && <button onClick={openAddGroup} className="text-blue-600 font-bold bg-blue-50 px-3 py-1.5 rounded-lg">{t('newActivityBtn')}</button>}
            <button onClick={toggleLang} className="p-2 bg-gray-100 rounded-full hover:bg-gray-200 transition-colors">
              <Globe className="w-5 h-5 text-gray-600"/>
@@ -885,16 +1089,24 @@ const SplitBillApp = () => {
         {currentView === 'GROUPS' && (
            <div className="p-4 space-y-4">
              {groups.length === 0 ? <div className="flex flex-col items-center justify-center h-64 text-gray-400"><ShoppingBag className="w-16 h-16 mb-4 opacity-20" /><p>{t('noActivity')}</p><button onClick={openAddGroup} className="mt-4 text-blue-600 font-bold underline">{t('createFirst')}</button></div> : groups.map(g => {
-               const tot = expenses.filter(e=>e.groupId===g.id).reduce((s,x)=>s+x.total,0);
+               const gExpenses = expenses.filter(e => e.groupId === g.id);
+               const gReport = calculateReport(getGroupMembers(g, users, gExpenses), gExpenses, payIds);
+               const tot = gReport.totalSpending;
+               const memberPreview = gReport.members.join(', ');
                return (
-                 <div key={g.id} onClick={() => { setSelectedGroupId(g.id); setCurrentView('GROUP_DETAIL'); }} className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 cursor-pointer active:scale-[0.98] transition-transform relative group">
+                 <div key={g.id} onClick={() => { setSelectedGroupId(g.id); setActiveTab('expenses'); setCurrentView('GROUP_DETAIL'); }} className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 cursor-pointer active:scale-[0.98] transition-transform relative group">
                    <div className="flex justify-between items-center mb-2"><h3 className="font-bold text-gray-800">{g.title}</h3>
                      <div className="flex gap-1">
                         <button onClick={(e)=>{e.stopPropagation(); openEditGroup(g)}} className="p-1 text-gray-300 hover:text-blue-500"><Edit2 className="w-4 h-4"/></button>
                         <button onClick={(e)=>{e.stopPropagation(); setShowGroupDeleteConfirm(g.id)}} className="p-1 text-gray-300 hover:text-red-500"><Trash2 className="w-4 h-4"/></button>
                      </div>
                    </div>
-                   <div className="flex justify-between items-end text-sm text-gray-400"><p>{new Date(g.date).toLocaleDateString()}</p><span className="font-bold text-xl text-blue-600">${tot.toFixed(0)}</span></div>
+                   <div className="flex items-center gap-1.5 text-xs text-gray-400 mb-2">
+                     <Users className="w-3.5 h-3.5 shrink-0" />
+                     <span className="font-medium text-gray-500 shrink-0">{gReport.members.length} {t('peopleUnit')}</span>
+                     {memberPreview && <span className="truncate">· {memberPreview}</span>}
+                   </div>
+                   <div className="flex justify-between items-end text-sm text-gray-400"><p>{formatDisplayDate(g.date)}</p><span className="font-bold text-xl text-blue-600">${formatMoney(tot)}</span></div>
                  </div>
                );
              })}
@@ -911,12 +1123,14 @@ const SplitBillApp = () => {
                     placeholder={t('enterName')} 
                     value={newUserName} 
                     onChange={e=>setNewUserName(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') handleGlobalAddUser(); }}
                   />
                   <input 
                     className="bg-gray-50 rounded-xl px-4 py-3 outline-none border border-transparent focus:border-blue-100 transition-colors font-mono text-sm" 
                     placeholder={t('enterPayId')} 
                     value={newUserPayId} 
                     onChange={e=>setNewUserPayId(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') handleGlobalAddUser(); }}
                   />
                   <button 
                     onClick={handleGlobalAddUser} 
@@ -967,24 +1181,24 @@ const SplitBillApp = () => {
                    <div key={e.id} className="bg-white p-4 rounded-2xl shadow-sm border border-gray-100 flex justify-between items-center active:scale-[0.99] transition-transform cursor-pointer" onClick={() => { setEditingExpenseId(e.id); setIsExpenseModalOpen(true); }}>
                       <div className="flex items-center gap-3">
                         <div className="w-12 h-12 rounded-lg bg-gray-50 flex items-center justify-center text-gray-300 overflow-hidden border border-gray-100">
-                          {e.image ? <img src={e.image} className="w-full h-full object-cover" /> : <Receipt className="w-6 h-6" />}
+                          {e.image ? <img src={e.image} alt={e.title} className="w-full h-full object-cover" onClick={(ev) => { ev.stopPropagation(); setViewingImage(e.image); }} /> : <Receipt className="w-6 h-6" />}
                         </div>
                         <div>
                           <div className="flex items-center gap-2">
                              <h3 className="font-bold text-gray-800">{e.title}</h3>
                              {/* Share Indicator */}
                              {Object.values(e.splitShares || {}).some(s => s > 1) && (
-                                <span className="text-[10px] bg-blue-100 text-blue-600 px-1.5 rounded-full font-bold">加權</span>
+                                <span className="text-[10px] bg-blue-100 text-blue-600 px-1.5 rounded-full font-bold">{t('weighted')}</span>
                              )}
                           </div>
-                          <div className="text-xs text-gray-500 mt-0.5">{t('paid')}: {Object.keys(e.paidBy).filter(k=>e.paidBy[k]>0).map(k=>`${k}`).join(', ')}</div>
+                          <div className="text-xs text-gray-500 mt-0.5">{t('paid')}: {Object.keys(e.paidBy).filter(k => e.paidBy[k] > 0).map(k => `${k}`).join(', ')}</div>
                           <div className="text-xs text-gray-400 mt-0.5 max-w-[150px] truncate">
                              {e.splitAmong.map(u => (e.splitShares && e.splitShares[u] > 1) ? `${u}(x${e.splitShares[u]})` : u).join(', ')}
                           </div>
                         </div>
                       </div>
                       <div className="flex flex-col items-end">
-                         <span className="font-bold text-blue-600 text-lg">${e.total.toFixed(1)}</span>
+                         <span className="font-bold text-blue-600 text-lg">${formatMoney(e.total)}</span>
                          <div className="text-gray-300"><Edit2 size={14}/></div>
                       </div>
                    </div>
@@ -996,12 +1210,12 @@ const SplitBillApp = () => {
                <div className="p-4 space-y-6">
                  <div className="bg-blue-600 p-6 rounded-2xl text-white shadow-lg">
                    <p className="text-xs opacity-80 font-bold uppercase mb-1">{t('totalSpending')}</p>
-                   <h2 className="text-4xl font-extrabold">${report.totalSpending.toFixed(1)}</h2>
+                   <h2 className="text-4xl font-extrabold">${formatMoney(report.totalSpending)}</h2>
                  </div>
                  <div>
                    <h3 className="font-bold text-gray-800 mb-3">{t('settlementPlan')}</h3>
                    <div className="space-y-3">
-                     {report.tx.length === 0 ? <div className="bg-white p-6 rounded-xl text-center text-gray-400 border border-gray-100">{t('noTransfer')}</div> : report.tx.map((txItem,i) => (
+                     {report.tx.length === 0 ? <div className="bg-white p-6 rounded-xl text-center text-gray-400 border border-gray-100">{t('noTransfer')}</div> : report.tx.map((txItem, i) => (
                        <div key={i} className="bg-white p-4 rounded-xl shadow-sm flex flex-col gap-2 border border-gray-100">
                          <div className="flex justify-between items-center">
                            <div className="flex items-center gap-2 font-bold text-gray-700"><span>{txItem.from}</span><ArrowRight className="w-4 h-4 text-gray-300"/><span>{txItem.to}</span></div>
@@ -1015,14 +1229,15 @@ const SplitBillApp = () => {
                  <div>
                    <h3 className="font-bold text-gray-800 mb-3">{t('personalDetail')}</h3>
                    <div className="bg-white rounded-xl shadow-sm overflow-hidden border border-gray-100">
-                      {users.map(u => {
-                        const s = report.stats[u] || {paid:0,share:0,net:0};
+                      {report.members.map(u => {
+                        const s = report.stats[u] || { paid: 0, share: 0, net: 0 };
+                        const netCents = report.statsCents[u]?.net || 0;
                         return (
                           <div key={u} className="p-4 border-b last:border-0 flex justify-between items-center border-gray-100">
                             <span className="font-medium text-gray-700">{u}</span>
                             <div className="text-right">
-                              <div className="text-xs text-gray-400 mb-1">{t('paid')} ${s.paid.toFixed(0)} / {t('share')} ${s.share.toFixed(0)}</div>
-                              <div className={`font-bold ${s.net>0.01?'text-green-600':s.net<-0.01?'text-red-500':'text-gray-300'}`}>{s.net>0?'+':''}{s.net.toFixed(1)}</div>
+                              <div className="text-xs text-gray-400 mb-1">{t('paid')} ${formatMoney(s.paid)} / {t('share')} ${formatMoney(s.share)}</div>
+                              <div className={`font-bold ${netCents > 0 ? 'text-green-600' : netCents < 0 ? 'text-red-500' : 'text-gray-300'}`}>{netCents > 0 ? '+' : ''}{formatMoney(s.net)}</div>
                             </div>
                           </div>
                         );
@@ -1064,40 +1279,119 @@ const SplitBillApp = () => {
         isOpen={isExpenseModalOpen} 
         onClose={() => setIsExpenseModalOpen(false)}
         initialData={expenses.find(e => e.id === editingExpenseId)}
-        users={users}
+        users={currentGroupMembers}
         onSave={handleSaveExpense}
         onDelete={handleDeleteExpense}
-        onAddUser={handleAddUser}
+        onAddUser={handleAddUserToCurrentGroup}
         t={t}
       />
 
       {isGroupModalOpen && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
-           <div className="bg-white rounded-2xl w-full max-w-sm p-6 shadow-2xl transform scale-100">
-              <h2 className="text-xl font-bold text-gray-800 mb-4">{editingGroupId ? t('editActivity') : t('createActivity')}</h2>
-              <div className="mb-4">
-                 <label className="block text-xs font-bold text-gray-400 uppercase mb-1">{t('activityName')}</label>
-                 <input className="w-full border-b-2 border-blue-100 focus:border-blue-500 outline-none text-lg py-2" value={groupTitleInput} onChange={e => setGroupTitleInput(e.target.value)} placeholder={t('exampleActivity')} autoFocus />
+           <div className="bg-white rounded-2xl w-full max-w-sm p-6 shadow-2xl transform scale-100 max-h-[90dvh] flex flex-col">
+              <h2 className="text-xl font-bold text-gray-800 mb-4 shrink-0">{editingGroupId ? t('editActivity') : t('createActivity')}</h2>
+              <div className="overflow-y-auto flex-1 pr-1">
+                <div className="mb-4">
+                   <label className="block text-xs font-bold text-gray-400 uppercase mb-1">{t('activityName')}</label>
+                   <input className="w-full border-b-2 border-blue-100 focus:border-blue-500 outline-none text-lg py-2" value={groupTitleInput} onChange={e => setGroupTitleInput(e.target.value)} placeholder={t('exampleActivity')} autoFocus />
+                </div>
+                <div className="mb-5">
+                   <label className="block text-xs font-bold text-gray-400 uppercase mb-1">{t('activityDate')}</label>
+                   <input type="date" className="w-full bg-gray-50 rounded-lg px-3 py-2 outline-none border border-gray-100" value={groupDateInput} onChange={e => setGroupDateInput(e.target.value)} />
+                </div>
+
+                {/* Activity Participants Selector + Inline New Member Creation */}
+                <div className="mb-4">
+                   <div className="flex justify-between items-center mb-2">
+                     <label className="text-xs font-bold text-gray-400 uppercase flex items-center gap-1.5">
+                       {t('participantsLabel')}
+                       <span className="text-[11px] bg-blue-50 text-blue-600 px-1.5 py-0.5 rounded-full font-bold normal-case">
+                         {t('participantsCount')} {groupMembersInput.length}
+                       </span>
+                     </label>
+                     {users.length > 0 && (
+                       <button
+                         type="button"
+                         onClick={handleToggleAllGroupMembers}
+                         className="text-xs text-blue-500 font-medium hover:underline"
+                       >
+                         {groupMembersInput.length === users.length ? t('cancelAll') : t('selectAll')}
+                       </button>
+                     )}
+                   </div>
+
+                   {/* Selectable Member Chips */}
+                   <div className="flex flex-wrap gap-2 mb-3">
+                     {users.length === 0 ? (
+                       <p className="text-xs text-gray-400 py-1">{t('noMembersYet')}</p>
+                     ) : (
+                       users.map(user => {
+                         const isSelected = groupMembersInput.includes(user);
+                         const isLocked = Boolean(editingGroupId) && isUserInExpenses(user, editingGroupExpenses);
+                         return (
+                           <button
+                             key={user}
+                             type="button"
+                             onClick={() => handleToggleGroupMember(user)}
+                             className={`px-3 py-1.5 rounded-lg text-sm font-medium border flex items-center gap-1.5 transition-all active:scale-95 ${
+                               isSelected
+                                 ? 'bg-blue-50 border-blue-300 text-blue-700 shadow-sm font-bold'
+                                 : 'bg-white border-gray-200 text-gray-500 hover:border-gray-300'
+                             }`}
+                           >
+                             {isLocked ? (
+                               <Lock className="w-3.5 h-3.5 text-blue-500" />
+                             ) : isSelected ? (
+                               <Check className="w-3.5 h-3.5 text-blue-600" />
+                             ) : null}
+                             <span>{user}</span>
+                           </button>
+                         );
+                       })
+                     )}
+                   </div>
+
+                   {/* Inline Add New Person */}
+                   <div className="flex gap-2">
+                     <div className="relative flex-1">
+                       <UserPlus className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                       <input
+                         type="text"
+                         className="w-full bg-gray-50 border border-gray-200 focus:border-blue-400 focus:bg-white rounded-xl pl-9 pr-3 py-2 text-sm outline-none transition-colors"
+                         placeholder={t('addNewParticipantPlaceholder')}
+                         value={groupNewMemberName}
+                         onChange={e => setGroupNewMemberName(e.target.value)}
+                         onKeyDown={e => {
+                           if (e.key === 'Enter') {
+                             e.preventDefault();
+                             handleAddMemberInGroupModal();
+                           }
+                         }}
+                       />
+                     </div>
+                     <button
+                       type="button"
+                       onClick={handleAddMemberInGroupModal}
+                       aria-label={t('addMember')}
+                       className="bg-blue-600 text-white px-3 py-2 rounded-xl font-bold hover:bg-blue-700 active:scale-95 transition-all flex items-center justify-center shrink-0"
+                     >
+                       <Plus className="w-5 h-5" />
+                     </button>
+                   </div>
+                </div>
               </div>
-              <div className="mb-6">
-                 <label className="block text-xs font-bold text-gray-400 uppercase mb-1">{t('activityDate')}</label>
-                 <input type="date" className="w-full bg-gray-50 rounded-lg px-3 py-2 outline-none border border-gray-100" value={groupDateInput} onChange={e => setGroupDateInput(e.target.value)} />
+              <div className="flex gap-3 pt-3 shrink-0 border-t border-gray-100 mt-2">
+                <button type="button" onClick={() => setIsGroupModalOpen(false)} className="flex-1 py-3 text-gray-500 font-bold bg-gray-100 hover:bg-gray-200 rounded-xl">{t('cancel')}</button>
+                <button type="button" onClick={saveGroup} className="flex-1 py-3 bg-blue-600 text-white font-bold rounded-xl shadow-md active:scale-95 transition-transform">{t('save')}</button>
               </div>
-              <div className="flex gap-3"><button onClick={() => setIsGroupModalOpen(false)} className="flex-1 py-3 text-gray-500 font-bold bg-gray-100 hover:bg-gray-200 rounded-xl">{t('cancel')}</button><button onClick={saveGroup} className="flex-1 py-3 bg-blue-600 text-white font-bold rounded-xl shadow-md active:scale-95 transition-transform">{t('save')}</button></div>
            </div>
         </div>
       )}
 
-      {viewingImage && <div className="fixed inset-0 bg-black z-[70] flex items-center justify-center p-4 animate-in fade-in duration-200" onClick={() => setViewingImage(null)}><img src={viewingImage} className="max-w-full max-h-full rounded shadow-2xl object-contain" /><button className="absolute top-4 right-4 p-2 bg-white/20 rounded-full text-white hover:bg-white/40"><X className="w-6 h-6" /></button></div>}
+      {viewingImage && <div className="fixed inset-0 bg-black z-[70] flex items-center justify-center p-4 animate-in fade-in duration-200" onClick={() => setViewingImage(null)}><img src={viewingImage} alt="Receipt preview" className="max-w-full max-h-full rounded shadow-2xl object-contain" /><button className="absolute top-4 right-4 p-2 bg-white/20 rounded-full text-white hover:bg-white/40"><X className="w-6 h-6" /></button></div>}
       
       {userAlertMsg && <ValidationAlert message={userAlertMsg} onClose={() => setUserAlertMsg(null)} t={t} />}
       {showGroupDeleteConfirm && <ConfirmDialog title={t('confirmDelete')} message={t('deleteWarning')} onConfirm={confirmGroupDelete} onCancel={() => setShowGroupDeleteConfirm(null)} t={t} />}
-
-      <style jsx global>{`
-        .pb-safe { padding-bottom: calc(env(safe-area-inset-bottom, 20px) + 12px); }
-        .scrollbar-hide::-webkit-scrollbar { display: none; }
-        .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
-      `}</style>
     </div>
   );
 };
